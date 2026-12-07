@@ -30,12 +30,39 @@
           ]"
         ></span>
 
-        <span class="max-w-[120px] med:max-w-[180px] truncate">{{ profile.alias || profile.serverUrl }}</span>
+        <span
+          class="max-w-[200px] med:max-w-[260px] truncate"
+          :title="getTabTitle(profile)"
+        >
+          {{ getTabCaption(profile) }}
+        </span>
+
+        <!-- Reconnect Server -->
+        <button
+          @click.stop="reconnectProfile(profile.id)"
+          :class="[
+            'ml-1.5 text-slate-400 hover:text-slate-200 transition-opacity p-0.5 rounded hover:bg-slate-700/60 cursor-pointer shrink-0',
+            (sessionStore.activeProfileId === profile.id || isProfileConnecting(profile.id))
+              ? 'opacity-100'
+              : 'opacity-0 group-hover:opacity-100'
+          ]"
+          :title="t('tabBar.reconnectTitle')"
+        >
+          <svg
+            class="w-3 h-3 med:w-3.5 med:h-3.5"
+            :class="{ 'animate-spin text-amber-400': isProfileConnecting(profile.id) }"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+          >
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+        </button>
 
         <!-- Edit Profile -->
         <button
           @click.stop="$emit('edit-server', profile)"
-          class="ml-2 text-slate-500 hover:text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded cursor-pointer"
+          class="ml-0.5 text-slate-500 hover:text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded cursor-pointer shrink-0"
           :title="t('tabBar.editServer')"
         >
           <svg class="w-3 h-3 med:w-3.5 med:h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -46,7 +73,7 @@
         <!-- Close/Remove Tab -->
         <button
           @click.stop="confirmRemoveProfile(profile)"
-          class="ml-1 text-slate-500 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded cursor-pointer"
+          class="ml-0.5 text-slate-500 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded cursor-pointer shrink-0"
           :title="t('tabBar.removeServer')"
         >
           <svg class="w-3 h-3 med:w-3.5 med:h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -78,27 +105,8 @@
       </button>
     </div>
 
-    <!-- Right: Server Status Info & Actions -->
+    <!-- Right: System Actions -->
     <div class="flex items-center space-x-1.5 med:space-x-2 text-xs med:text-sm text-slate-400 shrink-0">
-      <span
-        v-if="currentStatusText"
-        class="hidden md:inline px-2 med:px-2.5 py-0.5 med:py-1 rounded bg-slate-800 text-[11px] med:text-xs text-slate-300 max-w-[160px] med:max-w-[220px] truncate"
-        :title="currentStatusText"
-      >
-        {{ currentStatusText }}
-      </span>
-
-      <!-- Reconnect button -->
-      <button
-        @click="reconnectActive"
-        class="p-1.5 med:p-2 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
-        :title="t('tabBar.reconnectTitle')"
-      >
-        <svg class="w-3.5 h-3.5 med:w-4 med:h-4" :class="{ 'animate-spin': isConnecting }" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-        </svg>
-      </button>
-
       <!-- PIN Security Settings button -->
       <button
         @click="$emit('open-pin-settings')"
@@ -297,6 +305,7 @@ import { useThemeStore } from '@/stores/themeStore';
 import { useLayoutStore, UiDensityMode } from '@/stores/layoutStore';
 import { t, currentLocale, setLocale, SUPPORTED_LOCALES, SupportedLocale } from '@/i18n';
 import { ServerProfile } from '@/types/synology';
+import { formatServerTabCaption, formatServerTabTitle } from '@/utils/serverTabCaption';
 
 const props = withDefaults(
   defineProps<{
@@ -381,9 +390,25 @@ function getStatusColor(profileId: string): string {
   return 'bg-rose-500';
 }
 
-const isConnecting = computed(() => {
-  return sessionStore.activeSessionState?.isConnecting || false;
-});
+function isProfileConnecting(profileId: string): boolean {
+  return sessionStore.sessionStates[profileId]?.isConnecting || false;
+}
+
+function getStatusLabels() {
+  return {
+    connecting: t('tabBar.connecting'),
+    notLoggedIn: t('tabBar.notLoggedIn'),
+    connError: t('tabBar.connError')
+  };
+}
+
+function getTabCaption(profile: ServerProfile): string {
+  return formatServerTabCaption(profile, sessionStore.sessionStates[profile.id], getStatusLabels());
+}
+
+function getTabTitle(profile: ServerProfile): string {
+  return formatServerTabTitle(profile, sessionStore.sessionStates[profile.id], getStatusLabels());
+}
 
 async function handleTabClick(profileId: string) {
   if (sessionStore.activeProfileId === profileId) {
@@ -399,22 +424,10 @@ async function handleTabClick(profileId: string) {
   await sessionStore.setActiveProfile(profileId);
 }
 
-const currentStatusText = computed(() => {
-  const profile = sessionStore.activeProfile;
-  const state = sessionStore.activeSessionState;
-  if (!profile) return '';
-  if (state?.isConnecting) return t('tabBar.connecting');
-  if (state?.isLoggedIn) return `${profile.account}@${profile.alias || 'Note Station'}`;
-  if (state?.lastError) return `${t('tabBar.connError')}: ${state.lastError}`;
-  return t('tabBar.notLoggedIn');
-});
-
-async function reconnectActive() {
-  if (sessionStore.activeProfileId) {
-    const ok = await sessionStore.loginServer(sessionStore.activeProfileId);
-    if (ok) {
-      await noteStore.syncWithServer();
-    }
+async function reconnectProfile(profileId: string) {
+  const ok = await sessionStore.loginServer(profileId);
+  if (ok && sessionStore.activeProfileId === profileId) {
+    await noteStore.syncWithServer();
   }
 }
 
