@@ -192,4 +192,150 @@ describe('SessionStore: Multi-server management, concurrency, and auto-retry', (
     expect(loginSpy).toHaveBeenCalledTimes(1);
     expect(store.sessionStates[profile1.id].isLoggedIn).toBe(true);
   });
+
+  it('7. checkConnections 检测到已登录服务器断网或超时时，及时将状态置为断开以更新状态圆点', async () => {
+    const store = useSessionStore();
+    store.profiles = [profile1, profile2];
+
+    const client1 = store.getClient(profile1.id)!;
+    const client2 = store.getClient(profile2.id)!;
+
+    store.sessionStates[profile1.id] = {
+      serverId: profile1.id,
+      sid: 'sid_1',
+      isLoggedIn: true,
+      isConnecting: false
+    };
+    store.sessionStates[profile2.id] = {
+      serverId: profile2.id,
+      sid: 'sid_2',
+      isLoggedIn: true,
+      isConnecting: false
+    };
+
+    vi.spyOn(client1, 'checkSession').mockResolvedValue({ valid: true });
+    vi.spyOn(client2, 'checkSession').mockResolvedValue({
+      valid: false,
+      sessionExpired: false,
+      error: 'timeout of 8000ms exceeded'
+    });
+
+    await store.checkConnections();
+
+    expect(store.sessionStates[profile1.id].isLoggedIn).toBe(true);
+    expect(store.sessionStates[profile2.id].isLoggedIn).toBe(false);
+    expect(store.sessionStates[profile2.id].lastError).toContain('timeout');
+  });
+
+  it('8. checkConnections 检测到会话过期时自动静默重登刷新凭据', async () => {
+    const store = useSessionStore();
+    store.profiles = [profile1];
+
+    const client1 = store.getClient(profile1.id)!;
+    store.sessionStates[profile1.id] = {
+      serverId: profile1.id,
+      sid: 'sid_old',
+      isLoggedIn: true,
+      isConnecting: false
+    };
+
+    vi.spyOn(client1, 'checkSession').mockResolvedValue({
+      valid: false,
+      sessionExpired: true,
+      error: '登录凭证已失效，请重新登录'
+    });
+    const loginSpy = vi.spyOn(client1, 'login').mockResolvedValue('sid_refreshed');
+
+    await store.checkConnections();
+
+    expect(loginSpy).toHaveBeenCalledTimes(1);
+    expect(store.sessionStates[profile1.id].isLoggedIn).toBe(true);
+    expect(store.sessionStates[profile1.id].sid).toBe('sid_refreshed');
+  });
+
+  it('9. checkConnections 检测到离线服务恢复可达时自动重连，并跳过密码错误服务', async () => {
+    const store = useSessionStore();
+    store.profiles = [profile1, profile2];
+
+    store.sessionStates[profile1.id] = {
+      serverId: profile1.id,
+      isLoggedIn: false,
+      isConnecting: false,
+      lastError: 'connect ECONNREFUSED'
+    };
+    store.sessionStates[profile2.id] = {
+      serverId: profile2.id,
+      isLoggedIn: false,
+      isConnecting: false,
+      lastError: '用户名或密码错误'
+    };
+
+    const client1 = store.getClient(profile1.id)!;
+    const client2 = store.getClient(profile2.id)!;
+
+    vi.spyOn(client1, 'pingServer').mockResolvedValue(true);
+    const loginSpy1 = vi.spyOn(client1, 'login').mockResolvedValue('sid_recovered');
+    const pingSpy2 = vi.spyOn(client2, 'pingServer');
+    const loginSpy2 = vi.spyOn(client2, 'login');
+
+    await store.checkConnections();
+
+    expect(loginSpy1).toHaveBeenCalledTimes(1);
+    expect(store.sessionStates[profile1.id].isLoggedIn).toBe(true);
+    expect(pingSpy2).not.toHaveBeenCalled();
+    expect(loginSpy2).not.toHaveBeenCalled();
+  });
+
+  it('10. startHealthCheck / stopHealthCheck 能够按周期触发健康检测并在停止后清理定时器', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = useSessionStore();
+      store.profiles = [profile1];
+      store.sessionStates[profile1.id] = {
+        serverId: profile1.id,
+        sid: 'sid_1',
+        isLoggedIn: true,
+        isConnecting: false
+      };
+
+      const client1 = store.getClient(profile1.id)!;
+      const checkSpy = vi.spyOn(client1, 'checkSession').mockResolvedValue({ valid: true });
+
+      store.startHealthCheck(15000);
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(checkSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(checkSpy).toHaveBeenCalledTimes(2);
+
+      store.stopHealthCheck();
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(checkSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('11. markNetworkOffline 立即将在线会话标记为离线断开', () => {
+    const store = useSessionStore();
+    store.profiles = [profile1, profile2];
+    store.sessionStates[profile1.id] = {
+      serverId: profile1.id,
+      sid: 'sid_1',
+      isLoggedIn: true,
+      isConnecting: false
+    };
+    store.sessionStates[profile2.id] = {
+      serverId: profile2.id,
+      isLoggedIn: false,
+      isConnecting: false,
+      lastError: '原异常'
+    };
+
+    store.markNetworkOffline();
+
+    expect(store.sessionStates[profile1.id].isLoggedIn).toBe(false);
+    expect(store.sessionStates[profile1.id].lastError).toBe('网络已断开');
+    expect(store.sessionStates[profile2.id].lastError).toBe('原异常');
+  });
 });

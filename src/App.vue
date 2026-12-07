@@ -279,6 +279,7 @@ async function initSession() {
   hasInitializedSession = true;
 
   await sessionStore.init();
+  sessionStore.startHealthCheck(30000);
   if (sessionStore.profiles.length === 0) {
     // 首次启动且未配置任何服务时，自动弹出添加服务向导
     isServerModalOpen.value = true;
@@ -343,12 +344,35 @@ function handleGlobalLinkClick(e: MouseEvent) {
   handlePromptExternalLink(externalUrl);
 }
 
+let lastVisibilityCheckAt = 0;
+
+function handleNetworkOnline() {
+  if (!hasInitializedSession) return;
+  void sessionStore.checkConnections();
+}
+
+function handleNetworkOffline() {
+  if (!hasInitializedSession) return;
+  sessionStore.markNetworkOffline();
+}
+
+function handleVisibilityChange() {
+  if (!hasInitializedSession || document.visibilityState !== 'visible') return;
+  const now = Date.now();
+  if (now - lastVisibilityCheckAt < 5000) return;
+  lastVisibilityCheckAt = now;
+  void sessionStore.checkConnections();
+}
+
 onMounted(async () => {
   layoutStore.initResponsive();
   themeStore.initTheme();
   initLocale();
 
   document.addEventListener('click', handleGlobalLinkClick, true);
+  window.addEventListener('online', handleNetworkOnline);
+  window.addEventListener('offline', handleNetworkOffline);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
 
   // 监听由内部 utils 派发的外部链接弹窗请求
   unsubscribePrompt = onExternalLinkPrompt(handlePromptExternalLink);
@@ -377,6 +401,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   document.removeEventListener('click', handleGlobalLinkClick, true);
+  window.removeEventListener('online', handleNetworkOnline);
+  window.removeEventListener('offline', handleNetworkOffline);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
+  sessionStore.stopHealthCheck();
   if (unsubscribePrompt) unsubscribePrompt();
   if (unsubscribeElectronPrompt) unsubscribeElectronPrompt();
   layoutStore.destroyResponsive();

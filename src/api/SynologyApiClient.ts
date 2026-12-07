@@ -154,6 +154,58 @@ export class SynologyApiClient {
   }
 
   /**
+   * Lightweight reachability probe (does not require authentication)
+   */
+  async pingServer(timeoutMs = 5000): Promise<boolean> {
+    const res = await this.http.get<SynoApiResponse<any>>('/webapi/query.cgi', {
+      timeout: timeoutMs,
+      params: {
+        api: 'SYNO.API.Info',
+        version: '1',
+        method: 'query',
+        query: 'SYNO.NoteStation.Notebook'
+      }
+    });
+    return Boolean(res.data?.success);
+  }
+
+  /**
+   * Verify both server reachability and current SID validity
+   */
+  async checkSession(timeoutMs = 8000): Promise<{ valid: boolean; sessionExpired?: boolean; error?: string }> {
+    if (!this.sid) {
+      return { valid: false, sessionExpired: true, error: '当前未登录，请先进行身份验证' };
+    }
+    try {
+      const res = await this.http.get<SynoApiResponse<any>>('/webapi/entry.cgi', {
+        timeout: timeoutMs,
+        params: {
+          api: 'SYNO.NoteStation.Tag',
+          version: '1',
+          method: 'list',
+          _sid: this.sid
+        }
+      });
+      if (res.data?.success) {
+        return { valid: true };
+      }
+      const code = res.data?.error?.code || 100;
+      const sessionExpired = code === 105 || code === 106 || code === 119;
+      return {
+        valid: false,
+        sessionExpired,
+        error: this.formatError(res.data).message
+      };
+    } catch (err: any) {
+      return {
+        valid: false,
+        sessionExpired: false,
+        error: err?.message || '连接超时或网络异常'
+      };
+    }
+  }
+
+  /**
    * List all notebooks
    */
   async listNotebooks(): Promise<SynoNotebook[]> {

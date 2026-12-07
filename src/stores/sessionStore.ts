@@ -13,6 +13,8 @@ export const useSessionStore = defineStore('session', () => {
 
   // Concurrency guard to deduplicate concurrent login requests for the same profile
   const pendingLogins = new Map<string, Promise<boolean>>();
+  let isCheckingConnections = false;
+  let healthCheckTimer: ReturnType<typeof setInterval> | null = null;
 
   const activeProfile = computed(() => {
     return profiles.value.find(p => p.id === activeProfileId.value) || profiles.value[0];
@@ -214,6 +216,116 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
+  /**
+   * Check connection health for a single server profile and update its SessionState.
+   */
+  async function checkConnection(profileId: string): Promise<boolean> {
+    const profile = profiles.value.find(p => p.id === profileId);
+    if (!profile) return false;
+
+    const state = sessionStates.value[profileId];
+    if (state?.isConnecting || pendingLogins.has(profileId)) {
+      return Boolean(state?.isLoggedIn);
+    }
+
+    const client = getOrCreateClient(profile);
+
+    if (state?.isLoggedIn) {
+      const result = await client.checkSession(8000);
+      if (result.valid) {
+        return true;
+      }
+
+      if (result.sessionExpired && profile.autoLogin !== false && profile.password) {
+        return loginServer(profileId);
+      }
+
+      const reason = result.error || '连接断开';
+      sessionStates.value[profileId] = {
+        serverId: profileId,
+        isLoggedIn: false,
+        isConnecting: false,
+        lastError: reason
+      };
+      logger.warn('auth', 'connection_lost', `NAS 连接状态检测异常: ${profile.alias || profile.serverUrl}`, {
+        serverId: profileId,
+        reason
+      });
+      return false;
+    }
+
+    // Disconnected or errored: skip auto-recovery if credential error or autoLogin disabled
+    if (isCredentialError({ message: state?.lastError })) {
+      return false;
+    }
+    if (profile.autoLogin === false || !profile.password) {
+      return false;
+    }
+
+    const reachable = await client.pingServer(5000).catch(() => false);
+    if (!reachable) {
+      return false;
+    }
+
+    // Re-check guard before initiating login after async probe
+    if (pendingLogins.has(profileId) || sessionStates.value[profileId]?.isConnecting) {
+      return Boolean(sessionStates.value[profileId]?.isLoggedIn);
+    }
+    return loginServer(profileId);
+  }
+
+  /**
+   * Check connection health for all configured server profiles concurrently.
+   */
+  async function checkConnections(): Promise<void> {
+    if (isCheckingConnections || profiles.value.length === 0) {
+      return;
+    }
+    isCheckingConnections = true;
+    try {
+      await Promise.allSettled(profiles.value.map(p => checkConnection(p.id)));
+    } finally {
+      isCheckingConnections = false;
+    }
+  }
+
+  /**
+   * Immediately mark all connected sessions as disconnected when the OS/browser reports offline.
+   */
+  function markNetworkOffline() {
+    for (const profile of profiles.value) {
+      const state = sessionStates.value[profile.id];
+      if (state?.isLoggedIn) {
+        sessionStates.value[profile.id] = {
+          serverId: profile.id,
+          isLoggedIn: false,
+          isConnecting: false,
+          lastError: '网络已断开'
+        };
+      }
+    }
+  }
+
+  /**
+   * Start periodic connection health polling so Tab status dots stay up to date.
+   */
+  function startHealthCheck(intervalMs = 30000) {
+    stopHealthCheck();
+    healthCheckTimer = setInterval(() => {
+      void checkConnections();
+    }, intervalMs);
+  }
+
+  /**
+   * Stop periodic connection health polling.
+   */
+  function stopHealthCheck() {
+    if (healthCheckTimer) {
+      clearInterval(healthCheckTimer);
+      healthCheckTimer = null;
+    }
+  }
+
   return {
     profiles,
     activeProfileId,
@@ -225,6 +337,11 @@ export const useSessionStore = defineStore('session', () => {
     getClient,
     loginServer,
     ensureConnected,
+    checkConnection,
+    checkConnections,
+    markNetworkOffline,
+    startHealthCheck,
+    stopHealthCheck,
     setActiveProfile,
     addProfile,
     updateProfile,
